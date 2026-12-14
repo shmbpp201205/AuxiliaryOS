@@ -257,6 +257,8 @@ struct efi_domain{
 	uint64_t map_cache_inventory_version;
 	bool ready_to_boot;
 	uintn_t tables;
+	struct acpi_bgrt*boot_logo;
+	uint32_t logo_width,logo_height;
 	uintn_t stubs;
 	uintn_t debug_image_table;
 	uintn_t debug_image_entries;

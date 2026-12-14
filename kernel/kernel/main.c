@@ -235,8 +235,10 @@ static int kernel_init_task(void*arg){
 		PANIC_IF(acpi_interpreter_initialize()!=0,"initialize ACPI interpreter failed: %s",strerr);
 	if(acpi_available())
 		PANIC_IF(acpi_namespace_scan()!=0,"enumerate ACPI namespace failed: %s",strerr);
+	bootlogo_set_stage(PIANO_ROOT);
 	kernel_init_root();
 	mac_bootstrap();
+	bootlogo_set_stage(PIANO_SERVICES);
 	kernel_boot_state("starting");
 	PANIC_IF((r=ipcbus_kmethod_create("/kernel/boot","CoreReady",kernel_core_ready,NULL,&ready)),
 		"publish core handshake: %s",strerror(r));
@@ -254,12 +256,16 @@ static int kernel_init_task(void*arg){
 			log_info("init core ready at %llu ms",(unsigned long long)timer_read_milliseconds());
 		}
 	}
+	bootlogo_set_stage(PIANO_FIRMWARE);
 	initramfs_load();
 	tombstone_init();
 	firmware_root_ready();
+	bootlogo_set_stage(PIANO_DEVICES);
 	kernel_boot_state("probing");
 	device_probe_all();
+	bootlogo_set_stage(PIANO_STORAGE);
 	firmware_storage_ready();
+	bootlogo_set_stage(PIANO_DRIVERS);
 	device_probe_all();
 	PANIC_IF(!irq_is_ready(),"no interrupt controller was enumerated after probing");
 	console_populate();
@@ -269,6 +275,7 @@ static int kernel_init_task(void*arg){
 	device_schedule_deferred_probe();
 	device_flush_deferred_probe();
 	initdata_run_probe_init();
+	bootlogo_set_stage(PIANO_SESSION);
 	kernel_boot_state("completed");
 	__atomic_store_n(&boot_completed_ms,timer_read_milliseconds(),__ATOMIC_RELEASE);
 	__atomic_store_n(&boot_completed,true,__ATOMIC_RELEASE);
@@ -360,6 +367,7 @@ void kernel_main(void){
 	security_init();
 
 	// probe cpu features
+	bootlogo_set_stage(PIANO_CPU);
 	cpu_feature_init();
 
 	/*

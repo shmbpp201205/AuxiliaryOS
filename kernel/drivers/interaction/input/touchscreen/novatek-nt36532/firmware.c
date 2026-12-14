@@ -271,15 +271,24 @@ static int nvt_fw_strap_index(nvt_ts*ts,unsigned*index){
 	return r;
 }
 
-/* The partition's own filesystem, whatever it is: vendor and odm are ext4 on some devices, erofs on others. */
+/*
+ * A RAM boot can omit androidboot.slot_suffix. Filesystem detection
+ * looks up an exact block label before the URL layer can resolve A/B.
+ * Prefer the boot slot, then an unslotted partition, then the remaining
+ * populated slots. Never change the image selected by the LCD strap.
+ */
 static int nvt_fw_partition_request(nvt_ts*ts,const char*partition,const char*name){
 	char label[FILE_NAME_MAX];
-	const char*suffix=board_slot_suffix();
-	int r=ENAMETOOLONG;
-	if(snprintf(label,sizeof(label),"%s%s",partition,suffix)<(int)sizeof(label))
+	const char*boot=board_slot_suffix();
+	const char*slots[]={boot,"","_a","_b"};
+	int r=ENXIO;
+	for(unsigned i=0;i<ARRAY_SIZE(slots);i++){
+		if(i&&!strcmp(boot,slots[i]))continue;
+		int length=snprintf(label,sizeof(label),"%s%s",partition,slots[i]);
+		if(length<0||(size_t)length>=sizeof(label))return ENAMETOOLONG;
 		r=request_firmware_partition(&ts->fw,label,"firmware",name,&ts->dev);
-	if(firmware_missing(r)&&suffix[0])
-		r=request_firmware_partition(&ts->fw,partition,"firmware",name,&ts->dev);
+		if(!firmware_missing(r))break;
+	}
 	return r;
 }
 

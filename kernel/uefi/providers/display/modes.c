@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"display-private.h"
+#include<kernel/video/bootlogo.h>
 
 static bool mode_info(const display_mode*mode,efi_graphics_output_mode_information*info,size_t*size){
 	if(!mode->width||!mode->height||mode->width>UINT32_MAX||mode->height>UINT32_MAX||mode->width>SIZE_MAX/4)return false;
@@ -84,7 +85,11 @@ static efi_status prepare_mode(efi_display_state*state,efi_display_device*device
 	device->info=info;
 	device->size=size;
 	(void)screen_init(&device->pixels,pixels,mm_pinned_size(device->region->memory),mode.width,mode.height,mode.width*4,FORMAT_BGRA8888);
-	memset(pixels,0,size);
+	device->logo_pending=!foreground&&state->domain->handoff!=EFI_HANDOFF_VM&&
+		device->record.role!=DISPLAY_ENDPOINT_ROLE_EXTERNAL&&bootlogo_piano()&&
+		info.width<=16384&&info.height<=16384;
+	if(device->logo_pending)bootlogo_windows(pixels,info.width,info.height);
+	else memset(pixels,0,size);
 	memset(device->shadow,0,size);
 	if(old)while(display_surface_destroy(old)==EBUSY)task_yield();
 	area full={{0,0},{mode.width,mode.height}};

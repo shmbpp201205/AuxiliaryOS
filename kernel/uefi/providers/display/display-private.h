@@ -81,6 +81,7 @@ typedef struct efi_display_device{
 	/* The GOP buffer is the scanout itself, not a mirror the worker
 	 * presents until ExitBootServices. */
 	bool native_framebuffer;
+	bool logo_pending;
 }efi_display_device;
 
 typedef struct efi_display_state{

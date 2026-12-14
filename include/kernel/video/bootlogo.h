@@ -7,6 +7,13 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<kernel/core/log.h>
+#include<piano-stage.h>
+
+extern bool bootlogo_piano(void);
+extern void bootlogo_set_stage(piano_stage stage);
+/* The GOP and BGRT use the same centered artwork without any loading UI. */
+extern void bootlogo_windows(uint32_t*pixels,uint32_t width,uint32_t height);
+extern void bootlogo_windows_row(uint32_t*row,uint32_t width,uint32_t height,uint32_t scale,uint32_t y);
 
 /* Behind the logo: black, as firmware leaves the screen and as Windows draws its boot logo. */
 #define BOOTLOGO_BACKGROUND 0xFF000000U

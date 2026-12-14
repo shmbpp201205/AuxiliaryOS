@@ -129,6 +129,7 @@ typedef enum efi_configuration_copy{
 	EFI_CONFIG_COPY_RUNTIME_PROPERTIES,
 	EFI_CONFIG_COPY_MEMORY_ATTRIBUTES,
 	EFI_CONFIG_COPY_DEBUG_IMAGE_INFO,
+	EFI_CONFIG_COPY_BOOT_LOGO,
 	EFI_CONFIG_COPY_COUNT,
 }efi_configuration_copy;
 
@@ -204,6 +205,7 @@ extern efi_status efi_service_protocol_path(efi_execution*image,const uint64_t*a
 extern int efi_configuration_populate_locked(efi_domain*domain,efi_execution_tables*tables,uintn_t physical,uintn_t*copies,size_t*pages);
 extern efi_status efi_configuration_refresh_memory_attributes(efi_domain*domain);
 /* The register address of the published SPCR console; ENOENT without one. */
+extern void efi_configuration_logo_presented(efi_domain*domain,uint32_t width,uint32_t height);
 extern int efi_configuration_console(efi_domain*domain,uint64_t*address);
 /* 0 when [base,base+size), in whole pages, lies inside one register block of
  * a debug port this Runtime's DBG2 describes; EACCES otherwise. */

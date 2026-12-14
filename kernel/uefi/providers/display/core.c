@@ -186,6 +186,10 @@ static int foreground_display(efi_domain*domain,void*data){
 		display_record record;
 		if(device->present&&device->surface&&!display_endpoint_record_get(device->endpoint,&record)&&record.connected){
 			int result=foreground_present(domain,device);
+			if(!result&&device->logo_pending){
+				efi_configuration_logo_presented(domain,device->info.width,device->info.height);
+				device->logo_pending=false;
+			}
 			if(!result)activated=true;
 			else if(!r)r=result;
 		}

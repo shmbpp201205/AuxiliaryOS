@@ -82,6 +82,9 @@ int acpi_arm_add_bgrt(acpi_arm_generation*generation){
 	if(generation->objects->context.view!=ACPI_RESOURCE_VIEW_PHYSICAL)return 0;
 	/* No screen showed the logo: the next OS draws its own. */
 	if(!bootlogo_screen_size(&width,&height))return 0;
+	/* The wide Piano image is allocated in EFI Boot Services memory.
+	 * Keep it outside the bounded ACPI source graph. */
+	if(bootlogo_piano())return acpi_set_add_table(generation->tables,"BGRT",1,&payload,sizeof(payload),&table);
 	side=bootlogo_geometry(width,height,&x,&y);
 	if(!(bitmap=bgrt_bitmap(side,&size))){
 		log_warn("cannot draw the BGRT logo: %s",strerr);

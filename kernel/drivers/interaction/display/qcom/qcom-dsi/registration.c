@@ -357,18 +357,25 @@ static int dsi_output_start(qcom_dsi*d){
 	);
 	if(r)return r;
 	d->output_initialized=true;
+	bool piano=panel&&panel->dev&&d->bonded&&d->adopted&&
+		(of_is_compatible(&panel->dev->of,"xiaomi,p81-boe")||
+		 of_is_compatible(&panel->dev->of,"xiaomi,p81-csot"));
 	r=qcom_dsi_refresh_init(d);
-	if(r&&r!=ENOTSUP&&r!=ENOENT)return r;
-	if(!(output=display_get_screen(dev)))r=ENODEV;
-	else{
-		/* The boot logo may be flushing this screen already, which takes up to a frame. */
-		for(unsigned waited=0;;waited++){
-			r=screen_flush(output);
-			if(r!=EBUSY||!sched_is_enabled()||waited>=DSI_FLUSH_WAIT_MS)break;
-			msleep(1);
-		}
-		display_put_screen(output);
+	if(r&&r!=ENOTSUP&&r!=ENOENT){
+		/* A busy refresh-mode registry must not prevent the first frame. */
+		if(!piano||(r!=EBUSY&&r!=EAGAIN))return r;
+		dev_warn(dev,"refresh modes busy, keeping the current panel timing: %s",strerror(r));
 	}
+	/* The splash owns a layer above fb0. Include its damage even when
+	 * the console itself has no dirty pixels on the first frame. */
+	output=piano?NULL:display_get_screen(dev);
+	if(!piano&&!output)return ENODEV;
+	for(unsigned waited=0;;waited++){
+		r=piano?display_refresh(dev):screen_flush(output);
+		if((r!=EBUSY&&r!=EAGAIN)||!sched_is_enabled()||waited>=DSI_FLUSH_WAIT_MS)break;
+		msleep(1);
+	}
+	if(output)display_put_screen(output);
 	if(r!=0){
 		dev_warn(dev,"initial display flush failed: %s",strerror(r));
 		return r;

@@ -168,6 +168,9 @@ static void nvt_report_frame(nvt_ts*ts,const uint8_t*frame){
 		return;
 	}
 	count=nvt_find_contacts(ts,blobs);
+	if(count&&!ts->events++){
+		dev_info(&ts->dev,"NT36532 first contact, sensor grid %ux%u",ts->cols,ts->rows);
+	}
 	for(unsigned i=0;i<count;i++){
 		nvt_blob*blob=&blobs[i];
 		blob->x=(uint32_t)(((uint64_t)(2U*blob->wcol+blob->weight)*(ts->prop.max_x+1U))/((uint64_t)blob->weight*2U*ts->cols));

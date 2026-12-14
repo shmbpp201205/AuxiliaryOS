@@ -1449,10 +1449,21 @@ static int dpu_crtc_enable(display_crtc *crtc, const display_timing *mode)
 	adopt = !pipe->firmware_fallback && (pipe->firmware_adopted ||
 		(pipe->intf_type == QCOM_DPU_INTF_DP && qcom_dpu_firmware_pending(crtc)));
 	pipe->firmware_adopted = adopt;
-	if (adopt && pipe->firmware_video_compat && !pipe->firmware_fallback) {
-		r = dpu_perf_retire_firmware(dpu);
-		if (r)
-			return r;
+	if (adopt && pipe->firmware_video_compat) {
+		/* Removing simplefb under the modeset lock can race the boot
+		 * console and unwind the already lit panel. On Piano both links
+		 * can keep the boot clock until dpu_complete_firmware() observes
+		 * the first native frame and queues the normal retirement work. */
+		if (pipe->intf_type == QCOM_DPU_INTF_DSI && pipe->split_peer &&
+		    pipe->video_mode && fdt_virt_address &&
+		    !fdt_node_check_compatible(fdt_virt_address, 0, "xiaomi,piano") &&
+		    qcom_dpu_firmware_pending(crtc) && !dpu_perf_check_firmware(pipe, mode)) {
+			dev_info(dpu->dev, "keeping firmware display until the first bonded DSI frame");
+		} else {
+			r = dpu_perf_retire_firmware(dpu);
+			if (r)
+				return r;
+		}
 	}
 	if (adopt) {
 		/*

@@ -4,6 +4,8 @@
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
+#include<libfdt.h>
+#include<kernel/core/sections.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/boot.h>
 #include<kernel/core/cmdline.h>
@@ -218,6 +220,13 @@ static int ath12k_probe(pci_dev*pdev,const struct pci_device_id*id){
 	(void)id;
 	if(!ath12k_start){
 		dev_info(pci_dma_device(pdev),"ath12k startup disabled by ath12k_start=0");
+		return ENODEV;
+	}
+	/* Piano hands a powered, enumerated WCN7860 to Windows. Leave
+	 * BARs, MSI and MHI to its driver unless explicitly opted in. */
+	if(fdt_virt_address&&!fdt_node_check_compatible(fdt_virt_address,0,"xiaomi,piano")&&
+	   cmdline_lookup("ath12k_start=")<0){
+		dev_info(pci_dma_device(pdev),"Piano: leaving WCN7860 initialization to the next OS");
 		return ENODEV;
 	}
 	ar=zalloc(sizeof(*ar));

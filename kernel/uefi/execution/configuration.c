@@ -6,6 +6,8 @@
 #include<efi/guids/memory_attributes.h>
 #include<efi/guids/debug_image_info.h>
 #include<libfdt.h>
+#include<kernel/video/bootlogo.h>
+#include"../../firmware/acpi/object-private.h"
 #if defined(__aarch64__)
 #include"vm-handoff.h"
 #endif
@@ -151,6 +153,68 @@ static int publish_debug_image_info(efi_domain*domain,uintn_t*copies,size_t*page
 	return 0;
 }
 
+/* ACPI requires a BMP. Rasterize only the visible center of the native
+ * vector scene, without the loading strip or any additional status text. */
+static void publish_piano_logo(efi_domain*domain,acpi_snapshot*source,acpi_region*regions,
+	uintn_t*copies,size_t*pages){
+	const acpi_node*node=acpi_snapshot_table_find(source,"BGRT",1);
+	if(!node||node->length!=sizeof(acpi_bgrt)||node->region>=ACPI_REGION_COUNT)return;
+	acpi_region*region=&regions[node->region];
+	if(!region->data||node->offset>region->size||node->length>region->size-node->offset)return;
+	uint32_t width,height;
+	if(!bootlogo_screen_size(&width,&height)||width>16384||height>16384)return;
+	uint32_t scale=MIN(width,height*3200U/2136U);
+	if(scale<320||scale>3200)return;
+	uint32_t w=scale*2720U/3200U,h=scale*720U/3200U;
+	uint32_t stride=round_up(w*3U,4U),size=54U+stride*h;
+	uint32_t*row=malloc(w*sizeof(*row));
+	if(!row)return;
+	unsigned index=EFI_CONFIG_COPY_BOOT_LOGO;
+	pages[index]=round_up(size,PAGE_SIZE)/PAGE_SIZE;
+	efi_status status=efi_allocate_locked(domain,allocate_any_pages,efi_bs_data,pages[index],
+		EFI_ALLOCATION_OWNED,VM_READ|VM_WRITE,&copies[index]);
+	if(status!=EFI_SUCCESS){
+		free(row);
+		return;
+	}
+	uint8_t*bmp=(void*)mm_phys_to_virt(copies[index]);
+	memset(bmp,0,size);
+	bmp[0]='B',bmp[1]='M',bmp[10]=54,bmp[14]=40,bmp[26]=1,bmp[28]=24;
+	uint32_t bytes=stride*h;
+	memcpy(bmp+2,&size,4);
+	memcpy(bmp+18,&w,4);
+	memcpy(bmp+22,&h,4);
+	memcpy(bmp+34,&bytes,4);
+	for(uint32_t y=0;y<h;y++){
+		bootlogo_windows_row(row,w,h,scale,h-1-y);
+		uint8_t*dst=bmp+54U+y*stride;
+		for(uint32_t x=0;x<w;x++)memcpy(dst+3*x,row+x,3);
+	}
+	free(row);
+	acpi_bgrt*logo=(void*)((uint8_t*)region->data+node->offset);
+	logo->image=copies[index];
+	logo->x=(width-w)/2;
+	logo->y=(height-h)/2;
+	logo->header.checksum=0;
+	logo->header.checksum=0-acpi_checksum(logo,sizeof(*logo));
+	domain->boot_logo=logo;
+	domain->logo_width=width;
+	domain->logo_height=height;
+}
+
+/* Mark as displayed only after a successful internal scanout, once. */
+void efi_configuration_logo_presented(efi_domain*domain,uint32_t width,uint32_t height){
+	mutex_lock_uninterruptible(&domain->lock);
+	acpi_bgrt*logo=domain->boot_logo;
+	if(logo&&domain->tables&&domain->logo_width==width&&domain->logo_height==height){
+		logo->status=1;
+		logo->header.checksum=0;
+		logo->header.checksum=0-acpi_checksum(logo,sizeof(*logo));
+		domain->boot_logo=NULL;
+	}
+	mutex_unlock(&domain->lock);
+}
+
 static int populate_acpi(efi_domain*domain,uintn_t*copies,size_t*pages){
 	acpi_snapshot*source;
 	if(domain->handoff==EFI_HANDOFF_VM){
@@ -178,6 +242,8 @@ static int populate_acpi(efi_domain*domain,uintn_t*copies,size_t*pages){
 		regions[kind]=(acpi_region){.data=(void*)mm_phys_to_virt(copies[index]),.size=size,.physical=copies[index]};
 	}
 	error=acpi_snapshot_materialize(source,regions);
+	if(!error&&domain->handoff!=EFI_HANDOFF_VM&&acpi_snapshot_provenance(source)==ACPI_TABLE_GENERATED&&bootlogo_piano())
+		publish_piano_logo(domain,source,regions,copies,pages);
 done:
 	acpi_snapshot_unref(source);
 	return error;

@@ -22,6 +22,8 @@
 #include<stdlib.h>
 #include<string.h>
 #include<libfdt.h>
+#include<kernel/core/sections.h>
+#include<piano-scene.h>
 #include<kernel/core/log.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/initdata.h>
@@ -88,6 +90,10 @@ typedef struct bootlogo_splash{
 	uint32_t width;
 	uint32_t height;
 	uint32_t rest_side;
+	bool piano;
+	piano_stage stage,painted_stage;
+	unsigned progress,from;
+	uint64_t stage_ms;
 	bootlogo_masks logo;
 	bootlogo_masks wordmark;
 	bootlogo_art arts[BOOTLOGO_ARTS];
@@ -289,6 +295,15 @@ static void splash_leaving(int64_t p,bootlogo_pose*logo,bootlogo_pose*wordmark){
 
 /* Moves the state on with time and poses the artworks for now; false when nothing changed since the last frame. */
 static bool splash_advance_locked(uint64_t now){
+	if(splash.piano){
+		if(splash.state>=BOOTLOGO_LEFT)return false;
+		if(splash.exit_requested&&now-splash.stage_ms>=BOOTLOGO_HOLD_MS){
+			splash.state=BOOTLOGO_LEFT;
+			return false;
+		}
+		return !splash.drawn||splash.painted_stage!=splash.stage||
+			splash.progress!=piano_steps[splash.stage].percent*10U;
+	}
 	bootlogo_pose*logo=&splash.arts[BOOTLOGO_ART_LOGO].pose,*wordmark=&splash.arts[BOOTLOGO_ART_WORDMARK].pose;
 	bootlogo_lockup lockup=splash_lockup();
 	uint64_t elapsed=now-splash.phase_ms;
@@ -616,7 +631,13 @@ static int splash_plane_base_locked(void){
 	if(splash.base.layer)return 0;
 	if(!display_has_hardware_layers(splash.display))RET(ENOTSUP);
 	if((r=splash_plane_resize(&splash.base,splash.width,splash.height))!=0)return r;
-	pixel_fill32(splash.base.pixels,BOOTLOGO_BACKGROUND,(size_t)splash.width*splash.height);
+	if(splash.piano){
+		/* Publish a complete image before the DSI driver's initial refresh. */
+		piano_view view=piano_viewport(splash.width,splash.height);
+		uint32_t*pixels=(uint32_t*)splash.base.pixels;
+		for(uint32_t y=0;y<splash.height;y++)
+			piano_frame_row(pixels+(size_t)y*splash.width,view,y,splash.stage,splash.progress);
+	}else pixel_fill32(splash.base.pixels,BOOTLOGO_BACKGROUND,(size_t)splash.width*splash.height);
 	r=display_layer_create_owned_with_state(
 		splash.display,&splash.base.layer,DISPLAY_LAYER_ID_AUTO,splash.base.pixels,size,
 		splash.width,splash.height,(size_t)splash.width*4U,FORMAT_BGRA8888,&state,&splash
@@ -717,6 +738,62 @@ static int splash_planes_draw_locked(void){
 	return r;
 }
 
+bool bootlogo_piano(void){
+	return bootlogo_enabled&&fdt_virt_address&&
+		!fdt_node_check_compatible(fdt_virt_address,0,"xiaomi,piano");
+}
+
+void bootlogo_windows(uint32_t*pixels,uint32_t width,uint32_t height){
+	if(!pixels||!width||!height||width>16384||height>16384)return;
+	piano_view v=piano_viewport(width,height);
+	for(uint32_t y=0;y<height;y++)piano_row(pixels+(size_t)y*width,v,y,PIANO_WINDOWS);
+}
+
+void bootlogo_windows_row(uint32_t*row,uint32_t width,uint32_t height,uint32_t scale,uint32_t y){
+	piano_view crop={width,height,scale};
+	piano_row(row,crop,y,PIANO_WINDOWS);
+}
+
+/* Redraw only the moving strip between milestones. Use one scanline even
+ * before the page allocator is up, and flush once per animation frame. */
+static int piano_draw_locked(screen*scr){
+	piano_view v=piano_viewport(splash.width,splash.height);
+	uint64_t now=splash_now();
+	int top=0,bottom=v.height,margin=0,r;
+	unsigned target=piano_steps[splash.stage].percent*10U;
+	unsigned progress=target;
+	if(splash.stage_ms&&now>=splash.stage_ms){
+		int64_t eased=splash_ease_out(splash_progress(now-splash.stage_ms,180));
+		progress=(unsigned)splash_between(splash.from,target,eased);
+	}
+	if(splash.frame_capacity<splash.width){
+		uint32_t*line=realloc(splash.frame,splash.width*sizeof(*line));
+		if(!line)return ENOMEM;
+		splash.frame=line;
+		splash.frame_capacity=splash.width;
+	}
+	if(splash.drawn&&splash.drawn_on==scr){
+		int start=splash.painted_stage==splash.stage?1650:1595;
+		top=MAX(0,v.height/2+(start-1068)*v.scale/3200-1);
+		bottom=MIN(v.height,v.height/2+(1693-1068)*v.scale/3200+2);
+		margin=MAX(0,v.width/2-450*v.scale/3200-2);
+	}
+	for(int y=top;y<bottom;y++){
+		point p={margin,y};
+		piano_frame_row(splash.frame,v,y,splash.stage,progress);
+		r=screen_draw_image(scr,&p,FORMAT_BGRA8888,splash.frame+margin,v.width-2*margin,1,NULL);
+		if(r)return r;
+	}
+	r=splash.base.layer?display_try_refresh(splash.display):screen_flush(scr);
+	if(r)return r;
+	splash.box=(area){{0,0},{splash.width,splash.height}};
+	splash.drawn=true;
+	splash.drawn_on=scr;
+	splash.painted_stage=splash.stage;
+	splash.progress=progress;
+	return 0;
+}
+
 /*
  * One frame of the posed artworks. The screen is taken for the frame only: a
  * display going away waits at most a frame, and a layer that becomes the
@@ -727,7 +804,28 @@ static int splash_draw_locked(void){
 	area box,old;
 	size_t pixels;
 	int r;
-	if(!splash.display||!(scr=display_get_screen(splash.display)))return ENODEV;
+	if(!splash.display)return ENODEV;
+	if(splash.piano){
+		/* Keep the console's fb0 separate from the native boot artwork. */
+		if(!splash.base.layer&&!splash.planes_failed&&display_has_hardware_layers(splash.display)){
+			r=splash_plane_base_locked();
+			if(r==EBUSY||r==EAGAIN){
+				splash.retry_frame=true;
+				return r;
+			}
+			if(r){
+				splash.planes_failed=true;
+				dev_warn(splash.display,"boot layer unavailable, using framebuffer: %s",strerror(r));
+			}
+		}
+		scr=splash.base.layer?display_layer_get_owned_screen(splash.base.layer,&splash):
+			display_get_screen(splash.display);
+		if(!scr)return ENODEV;
+		r=piano_draw_locked(scr);
+		splash.retry_frame=r!=0;
+		goto done;
+	}
+	if(!(scr=display_get_screen(splash.display)))return ENODEV;
 	r=splash_planes_draw_locked();
 	if(r==0){
 		splash.box=(area){{0,0},{splash.width,splash.height}};
@@ -806,6 +904,23 @@ static int splash_prepare_locked(void){
 	return 0;
 }
 
+/* Interpolate only as far as the most recent real event. A later display
+ * attachment must not restart the progress bar or roll the message back. */
+static void piano_stage_locked(piano_stage stage){
+	if(stage<=splash.stage||stage>=PIANO_WINDOWS||splash.state>=BOOTLOGO_LEFT)return;
+	splash.stage=stage;
+	splash.from=splash.progress;
+	splash.stage_ms=splash_now();
+}
+
+void bootlogo_set_stage(piano_stage stage){
+	if(!bootlogo_enabled)return;
+	splash_lock_take();
+	piano_stage_locked(stage);
+	if(splash.piano&&splash.display&&!sched_is_enabled())(void)splash_draw_locked();
+	splash_lock_drop();
+}
+
 static int splash_attach_locked(device*dev){
 	screen*scr;
 	screen_info info;
@@ -825,7 +940,9 @@ static int splash_attach_locked(device*dev){
 	splash.width=(uint32_t)info.width,splash.height=(uint32_t)info.height;
 	log_debug("display %"FMT_U32"x%"FMT_U32,splash.width,splash.height);
 	/* Pre-slab allocations use the boot heap, not the page allocator. */
-	r=splash_prepare_locked();
+	splash.piano=bootlogo_piano()&&splash.width<=16384&&splash.height<=16384;
+	if(splash.piano)piano_stage_locked(PIANO_EARLY);
+	r=splash.piano?0:splash_prepare_locked();
 	if(r)return r;
 	splash.arts[BOOTLOGO_ART_LOGO].masks=&splash.logo;
 	splash.arts[BOOTLOGO_ART_WORDMARK].masks=&splash.wordmark;
@@ -833,7 +950,11 @@ static int splash_attach_locked(device*dev){
 	splash.planes_reported=false,splash.planes_failed=false;
 	splash.retry_frame=false;
 	splash.frame_started=false;splash.frame_completed=false;
-	if(splash.state<BOOTLOGO_LEFT)splash_hold_overlays_locked(dev);
+	if(splash.state<BOOTLOGO_LEFT){
+		splash_hold_overlays_locked(dev);
+		if(splash.piano&&sched_is_enabled()&&display_has_hardware_layers(dev))
+			(void)splash_plane_base_locked();
+	}
 	(void)splash_advance_locked(splash_now());
 	if(!sched_is_enabled()){
 		splash.frame_started=true;
@@ -890,7 +1011,8 @@ bool bootlogo_wanted(void){
 }
 
 log_level bootlogo_console_level(void){
-	return bootlogo_enabled&&splash.state<BOOTLOGO_DONE?LOG_WARNING:LOG_ALL;
+	if(!bootlogo_enabled||splash.state>=BOOTLOGO_DONE)return LOG_ALL;
+	return splash.piano?LOG_CRITICAL:LOG_WARNING;
 }
 
 /* The screen consoles print everything again, starting with what they held back. */
@@ -1014,6 +1136,7 @@ static int bootlogo_thread(void*unused){
 int bootlogo_reveal(void){
 	if(!bootlogo_enabled)return 0;
 	splash_lock_take();
+	piano_stage_locked(PIANO_MENU);
 	if(splash.state==BOOTLOGO_TURNING)log_debug("logo reveals its wordmark");
 	else log_debug("reveal requested");
 	splash_settle_locked(splash_now());
@@ -1033,6 +1156,7 @@ int bootlogo_exit(int64_t x,int64_t y,uint32_t side){
 	else log_debug("logo shrinks away");
 	splash.target=side?splash_pose((x<<16)+((int64_t)side<<15),(y<<16)+((int64_t)side<<15),(int64_t)side<<16,0,256):
 		(bootlogo_pose){0};
+	piano_stage_locked(PIANO_READY);
 	splash.exit_requested=true;
 	splash_settle_locked(splash_now());
 	splash.deadline_ms=splash_now()+BOOTLOGO_TIMEOUT_MS;

@@ -159,7 +159,7 @@ static bool nvt_irq_handler(unsigned irq,void*argument){
 	(void)irq;
 	if(!ts||__atomic_load_n(&ts->stopping,__ATOMIC_ACQUIRE)||!__atomic_load_n(&ts->running,__ATOMIC_ACQUIRE))return false;
 	if(__atomic_add_fetch(&ts->irq_events,1U,__ATOMIC_RELAXED)==1U)
-		dev_debug(&ts->dev,"%s first interrupt on IRQ %u",
+		dev_info(&ts->dev,"%s first interrupt on IRQ %u",
 			ts->variant==NVT_VARIANT_NT36536?"NT36536":"NT36532",ts->irq);
 	irq_disable(ts->irq);
 	if(!__atomic_exchange_n(&ts->irq_pending,true,__ATOMIC_ACQ_REL))complete(&ts->irq_event);
