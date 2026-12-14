@@ -18,6 +18,8 @@
 extern double floor(double value);
 extern float floorf(float value);
 extern long double floorl(long double value);
+extern double trunc(double value);
+extern double rint(double value);
 extern double ceil(double value);
 extern float ceilf(float value);
 extern double round(double value);

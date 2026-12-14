@@ -2,6 +2,10 @@
 /* SouthChip SC96231 wireless reverse-charging transmitter (WLTX). */
 
 #include<kernel/soc/qcom/acpi.h>
+#ifndef ACPI_DT_HOST
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#endif
 
 #define SC96231_HID "CLFN0005"
 #define SC96231_DEVICE "WLTX"
@@ -128,3 +132,19 @@ const driver_acpi_ops sc96231_acpi={
 	.dt_order=ACPI_DT_SC96231,
 	.dt_end=sc96231_end,
 };
+
+/* Publish the Windows resources even when the native charging driver is off. */
+#if !defined(ACPI_DT_HOST) && !defined(CONFIG_CHARGER_SC96231)
+static of_match sc96231_describe_matches[]={
+	{"southchip,sc96231",NULL},{NULL,NULL},
+};
+
+static driver sc96231_describe_driver={
+	.id="sc96231-acpi-describe",
+	.name="SC96231 wireless charging ACPI description",
+	.of=sc96231_describe_matches,
+	.acpi=&sc96231_acpi,
+	.features={.describe_only=true},
+};
+REGISTER_DRIVER(sc96231_describe_driver);
+#endif

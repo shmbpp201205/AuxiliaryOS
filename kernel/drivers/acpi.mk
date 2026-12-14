@@ -140,7 +140,9 @@ driver-acpi-$(CONFIG_CRYPTO_QCOM_QCE) += kernel/drivers/crypt/crypto/qcom-qce/ac
 driver-acpi-y += kernel/drivers/power/regulator/fixed-regulator-acpi.c
 driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/power/regulator/qcom/qcom-rpmh-regulator/acpi.c
 driver-acpi-$(CONFIG_RNG_QCOM) += kernel/drivers/crypt/rng/qcom-rng-acpi.c
-driver-acpi-$(CONFIG_CHARGER_SC96231) += kernel/drivers/power/supply/sc96231-acpi.c
+ifneq ($(filter y,$(CONFIG_QCOM_SOC) $(CONFIG_CHARGER_SC96231)),)
+driver-acpi-y += kernel/drivers/power/supply/sc96231-acpi.c
+endif
 driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/soc/firmware/qcom-scm/acpi.c
 driver-acpi-$(CONFIG_ARM_SCMI) += kernel/drivers/soc/firmware/scmi-smc/acpi.c
 driver-acpi-$(CONFIG_MMC) += kernel/drivers/storage/mmc/sdhci-msm/acpi.c

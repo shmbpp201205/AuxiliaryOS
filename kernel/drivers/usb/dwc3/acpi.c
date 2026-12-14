@@ -2,6 +2,7 @@
 /* DWC3 USB controllers: role-switch (URSn) or host-only xHCI (XHCn). */
 
 #include<kernel/soc/qcom/acpi.h>
+#include<kernel/soc/qcom/piano-usb-acpi.h>
 #include<stdio.h>
 
 #define USB_ROLE_SWITCH_HID "QCOM0D8B"
@@ -69,7 +70,7 @@ void usb_add_port_capabilities(aml_bytes*port){
 	aml_bytes_free(&elements);
 }
 
-static void usb_add_root_hub(aml_bytes*device){
+static void usb_add_root_hub(aml_bytes*device,bool companion){
 	aml_bytes hub,port;
 	aml_bytes_init(&port);
 	aml_gen_name_integer(&port,"_ADR",1);
@@ -77,6 +78,13 @@ static void usb_add_root_hub(aml_bytes*device){
 	aml_bytes_init(&hub);
 	aml_gen_name_integer(&hub,"_ADR",0);
 	aml_gen_device(&hub,USB_PORT_NAME,&port);
+	if(companion){
+		aml_bytes_free(&port);
+		aml_bytes_init(&port);
+		aml_gen_name_integer(&port,"_ADR",2);
+		usb_add_port_capabilities(&port);
+		aml_gen_device(&hub,"PRT2",&port);
+	}
 	aml_gen_device(device,USB_HUB_NAME,&hub);
 	aml_bytes_free(&hub);
 	aml_bytes_free(&port);
@@ -403,14 +411,14 @@ static int usb_add_registers(aml_bytes*resources,const void*fdt,int node){
 	return dsdt_add_registers(resources,fdt,node);
 }
 
-static void usb_add_role(aml_bytes*device,const char*name,uint64_t address,bool function_role,const aml_bytes*interrupts){
+static void usb_add_role(aml_bytes*device,const char*name,uint64_t address,bool function_role,const aml_bytes*interrupts,bool companion){
 	aml_bytes role;
 	aml_bytes_init(&role);
 	aml_gen_name_integer(&role,"_ADR",address);
 	aml_gen_name_integer(&role,"_S0W",USB_S0_WAKE_D3HOT);
 	usb_add_role_methods(&role,function_role);
 	aml_gen_current_resources(&role,interrupts);
-	usb_add_root_hub(&role);
+	usb_add_root_hub(&role,companion);
 	aml_gen_device(device,name,&role);
 	aml_bytes_free(&role);
 }
@@ -447,8 +455,14 @@ static void usb_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t inde
 	if(role_switch){
 		aml_gen_alias(&device,"\\_SB.PSUB","_SUB");
 		aml_gen_current_resources(&device,&registers);
-		usb_add_role(&device,USB_HOST_NAME,0,false,&host_interrupts);
-		usb_add_role(&device,USB_FUNCTION_NAME,1,true,&function_interrupts);
+		uint64_t base,size;
+		bool companion=!peripheral&&piano_usb_board(context->fdt)&&
+			!acpi_dt_get_reg(context->fdt,node,0,&base,&size)&&base==USB_PRIMARY_BASE&&
+			(fdt_getprop(context->fdt,node,"maximum-speed",NULL)?
+			 fdt_stringlist_search(context->fdt,node,"maximum-speed","super-speed")>=0:
+			 fdt_stringlist_search(context->fdt,node,"phy-names","usb3-phy")>=0);
+		usb_add_role(&device,USB_HOST_NAME,0,false,&host_interrupts,companion);
+		usb_add_role(&device,USB_FUNCTION_NAME,1,true,&function_interrupts,false);
 	}else{
 		aml_bytes_append_bytes(&registers,&host_interrupts);
 		aml_gen_current_resources(&device,&registers);

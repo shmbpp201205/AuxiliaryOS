@@ -2,6 +2,8 @@
 /* PMIC glink (PMGK), battery manager (PMBM), and charger-managed fuel gauges with UCSI. */
 
 #include<kernel/soc/qcom/acpi.h>
+#include<kernel/soc/qcom/piano-usb-acpi.h>
+#include"piano-ucsi-aml.h"
 #include<stdio.h>
 
 #define PMGK_DEVICE_NAME "PMGK"
@@ -145,7 +147,7 @@ static void ucsi_add_transfer_buffer(aml_bytes*device,const char*name){
 }
 
 /* The PMGK side of UCSI: the charger's mailbox over the ABD I2C region. */
-static void ucsi_add_pmic_glink_part(aml_bytes*device){
+static void ucsi_add_pmic_glink_part(aml_bytes*device,bool piano){
 	aml_bytes connection,body,object,value;
 	aml_bytes_init(&connection);
 	aml_gen_rd_i2c(&connection,UCSI_ABD_PORT,0,UCSI_ABD_CONTROLLER);
@@ -156,6 +158,11 @@ static void ucsi_add_pmic_glink_part(aml_bytes*device){
 	);
 	aml_bytes_free(&connection);
 	ucsi_add_transfer_buffer(device,UCSI_PMGK_BUFFER);
+	if(piano){
+		aml_bytes_append(device,piano_pmgk_methods,sizeof(piano_pmgk_methods));
+		aml_bytes_append(device,piano_dpal_upan,sizeof(piano_dpal_upan));
+		return;
+	}
 	aml_bytes_init(&body);
 	ucsi_store_name(&body,UCSI_ABD_FIELD,UCSI_PMGK_BUFFER);
 	ucsi_store_name(&body,"BVER",UCSI_PATH ".VERS");
@@ -197,8 +204,8 @@ static void ucsi_add_transfer_method(aml_bytes*device,const char*name,bool write
 	aml_bytes_free(&body);
 }
 
-static void ucsi_add(aml_bytes*scope,acpi_dt_context*context){
-	static const aml_dsm_function functions[]={
+static void ucsi_add(aml_bytes*scope,acpi_dt_context*context,bool piano){
+	aml_dsm_function functions[]={
 		{.function=0,.kind=AML_DSM_RETURN_BUFFER,.bytes=ucsi_dsm_functions,.size=sizeof(ucsi_dsm_functions)},
 		{.function=1,.kind=AML_DSM_RETURN_METHOD,.method=UCSI_WRITE_METHOD},
 		{.function=2,.kind=AML_DSM_RETURN_METHOD,.method=UCSI_READ_METHOD},
@@ -218,7 +225,7 @@ static void ucsi_add(aml_bytes*scope,acpi_dt_context*context){
 	aml_gen_name_string8(&device,"_CID",UCSI_CID);
 	aml_gen_name_integer(&device,"_UID",0);
 	dsdt_add_dependency(&device,UCSI_DEPENDENCY);
-	pmic_glink_add_link_gated_status(&device,UCSI_LOADED_PATH);
+	if(!piano)pmic_glink_add_link_gated_status(&device,UCSI_LOADED_PATH);
 	aml_bytes_init(&connector);
 	aml_gen_name_integer(&connector,"_ADR",0);
 #if defined(CONFIG_USB_DWC3)
@@ -233,10 +240,15 @@ static void ucsi_add(aml_bytes*scope,acpi_dt_context*context){
 	aml_gen_operation_region(&device,UCSI_MAILBOX_REGION,0,mailbox,UCSI_MAILBOX_SIZE);
 	aml_gen_field_units(&device,UCSI_MAILBOX_REGION,AML_FIELD_ACCESS_BYTE,ucsi_mailbox,ARRAY_SIZE(ucsi_mailbox));
 	ucsi_add_transfer_buffer(&device,UCSI_DEVICE_BUFFER);
-	ucsi_add_transfer_method(&device,UCSI_WRITE_METHOD,true);
-	ucsi_add_transfer_method(&device,UCSI_READ_METHOD,false);
+	if(piano)aml_bytes_append(&device,piano_ucsi_methods,sizeof(piano_ucsi_methods));
+	else{
+		ucsi_add_transfer_method(&device,UCSI_WRITE_METHOD,true);
+		ucsi_add_transfer_method(&device,UCSI_READ_METHOD,false);
+	}
+	/* Report the primary dual-role controller on Piano. Function 4 stays unadvertised. */
+	if(piano)functions[3].value=1;
 	aml_gen_dsm(&device,UCSI_DSM_UUID,functions,ARRAY_SIZE(functions));
-	aml_gen_name_integer(scope,UCSI_LOADED_NAME,0);
+	if(!piano)aml_gen_name_integer(scope,UCSI_LOADED_NAME,0);
 	aml_gen_device(scope,UCSI_DEVICE_NAME,&device);
 	aml_bytes_free(&device);
 	acpi_dt_info("%s is %s, mailbox 0x%llx",UCSI_DEVICE_NAME,UCSI_HID,(unsigned long long)mailbox);
@@ -383,8 +395,9 @@ static void pmic_glink_end(aml_bytes*scope,acpi_dt_context*context,size_t claime
 	if(resources.size)aml_gen_current_resources(&device,&resources);
 	aml_bytes_free(&resources);
 	pmic_glink_add_ports(&device);
-	pmic_glink_add_link_state(&device,gauges?UCSI_PATH:PMBM_PATH);
-	if(gauges)ucsi_add_pmic_glink_part(&device);
+	bool piano=gauges&&piano_usb_board(context->fdt);
+	if(!piano)pmic_glink_add_link_state(&device,gauges?UCSI_PATH:PMBM_PATH);
+	if(gauges)ucsi_add_pmic_glink_part(&device,piano);
 	dsdt_add_tree_compatible_id(&device);
 	dsdt_add_tree_path(&device,context->fdt,node);
 	aml_gen_device(scope,PMGK_DEVICE_NAME,&device);
@@ -402,12 +415,13 @@ static void pmic_glink_end(aml_bytes*scope,acpi_dt_context*context,size_t claime
 	aml_bytes_free(&device);
 	if(gauges){
 		pmic_glink_add_gauges(scope,context);
-		ucsi_add(scope,context);
+		ucsi_add(scope,context,piano);
 	}
 	acpi_dt_info(
 		"%s is %s, %s is %s (%s)",PMGK_DEVICE_NAME,PMGK_HID,PMBM_DEVICE_NAME,PMBM_HID,
 		fdt_get_name(context->fdt,node,NULL)
 	);
+	if(piano)aml_bytes_append(scope,piano_dpal_device,sizeof(piano_dpal_device));
 }
 
 

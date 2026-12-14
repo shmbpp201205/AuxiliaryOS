@@ -313,19 +313,41 @@ int acpi_dt_build_iort(acpi_dt_context*context,acpi_dt_table*table){
 		layout->pcie_offset[i]=offset;
 		offset+=layout->pcie_length[i];
 	}
+	iort_named camera={
+		.path="\\_SB.CRX0",
+		.mappings=1,
+		.offset=offset,
+	};
+	size_t camera_smmu=context->camera_smmu_index;
+	bool has_camera=camera_smmu>0&&camera_smmu<=layout->smmus->count;
+	if(has_camera){
+		camera.mapping_offset=align4((uint32_t)(sizeof(iort_named_component)+strlen(camera.path)+1));
+		camera.length=camera.mapping_offset+(uint32_t)sizeof(iort_mapping);
+		offset+=camera.length;
+	}
 	uint8_t*bytes=calloc(1,offset);
 	if(!bytes){
 		free(layout);
 		return ENOMEM;
 	}
 	iort_table*iort=(iort_table*)bytes;
-	iort->nodes=(uint32_t)(layout->smmus->count+layout->named_count+layout->pcie->count);
+	iort->nodes=(uint32_t)(layout->smmus->count+layout->named_count+layout->pcie->count+has_camera);
 	iort->node_offset=(uint32_t)sizeof(iort_table);
 	for(size_t i=0;i<layout->smmus->count;i++)write_smmu(layout,layout->smmus->entries+i,bytes+layout->smmu_offset[i]);
 	for(size_t i=0;i<layout->named_count;i++)write_named(layout,layout->named+i,bytes+layout->named[i].offset);
 	for(size_t i=0;i<layout->pcie->count;i++)write_root_complex(
 		layout,layout->pcie->entries+i,layout->pcie_length[i],layout->pcie_mappings[i],bytes+layout->pcie_offset[i]
 	);
+	if(has_camera){
+		write_named(layout,&camera,bytes+camera.offset);
+		iort_named_component*out=(iort_named_component*)(bytes+camera.offset);
+		out->address_bits=40;
+		iort_mapping*mapping=(iort_mapping*)((uint8_t*)out+camera.mapping_offset);
+		*mapping=(iort_mapping){
+			.output=0x1c00,
+			.reference=layout->smmu_offset[camera_smmu-1],
+		};
+	}
 	memmove(bytes,bytes+IORT_HEADER,offset-IORT_HEADER);
 	memcpy(table->signature,"IORT",4);
 	table->revision=0;

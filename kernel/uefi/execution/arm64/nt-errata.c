@@ -127,8 +127,56 @@ static uint32_t branch_link(uint64_t from,uint64_t to){
 	return UINT32_C(0x94000000)|((uint32_t)((int64_t)(to-from)/4)&UINT32_C(0x3FFFFFF));
 }
 
+/* Windows 11 26H1 ships winload.efi 10.0.28000.3614 with this layout.
+ * The preceding bytes belong to other functions, so put the errata code
+ * in verified executable padding and branch back to the original entry.
+ */
+static bool redirect_bromine_3614(const winload*image,size_t blob){
+	const uint32_t call_rva=0x7278, transfer_rva=0x16c0, padding_rva=0x1850;
+	const uint32_t padding_end_rva=0x2000;
+	const uint32_t transfer_code[]={
+		0xd0001b22, 0xf9406442, 0x9100005f, 0xaa0003f3,
+		0xaa0103f4, 0x9400841d, 0xaa1303e0, 0xd61f0280,
+	};
+	uint64_t call=image->base+call_rva;
+	uint64_t transfer=image->base+transfer_rva;
+	uint64_t padding=image->base+padding_rva;
+	uint32_t insn,next,optional;
+	if(call_rva+2*sizeof(insn)>image->size ||
+	   blob+sizeof(insn)>padding_end_rva-padding_rva ||
+	   !read32(image,call,&insn) || insn!=branch_link(call,transfer) ||
+	   !read32(image,call+sizeof(insn),&next) || next!=0x52800014)return false;
+
+	uint32_t header;
+	if(!read32(image,image->base+image->nt+PE_FILE_SECTIONS,&header) || !(header>>16) ||
+	   !read32(image,image->base+image->nt+PE_FILE_OPTIONAL,&optional))return false;
+	uint64_t section=image->base+image->nt+PE_OPTIONAL_HEADER+(optional>>16);
+	const void*name=at(image,section,8);
+	uint32_t rva,size,flags;
+	if(!name || memcmp(name,".text\0\0",8) ||
+	   !read32(image,section+PE_SECTION_VIRTUAL_ADDRESS,&rva) || rva!=0x1000 ||
+	   !read32(image,section+PE_SECTION_VIRTUAL_SIZE,&size) ||
+	   size<call_rva+2*sizeof(insn)-rva || size>image->size-rva ||
+	   !read32(image,section+PE_SECTION_FLAGS,&flags) || !(flags&PE_SECTION_EXECUTE))return false;
+
+	const void*entry=at(image,transfer,sizeof(transfer_code));
+	if(!entry || memcmp(entry,transfer_code,sizeof(transfer_code)))return false;
+	uint8_t*code=at(image,padding,padding_end_rva-padding_rva);
+	if(!code)return false;
+	for(size_t i=0;i<padding_end_rva-padding_rva;i++){
+		if(code[i])return false;
+	}
+	memcpy(code,efi_nt_errata_blob,blob);
+	/* The original BL sets LR. A plain B preserves it at the transfer entry. */
+	write32(image,padding+blob,branch_link(padding+blob,transfer)&~UINT32_C(0x80000000));
+	cache_inv_ins(code,blob+sizeof(insn));
+	write32(image,call,branch_link(call,padding));
+	return true;
+}
+
 static const char*redirect_transfer(const winload*image){
 	size_t blob=(size_t)(efi_nt_errata_blob_end-efi_nt_errata_blob);
+	if(redirect_bromine_3614(image,blob))return "bromine 28000.3614";
 	for(size_t i=0;i<ARRAY_SIZE(transfers);i++){
 		uint64_t function=image->base+TEXT_START+transfers[i].offset;
 		uint64_t end=MIN(function+CALL_SEARCH,image->base+image->size-sizeof(uint32_t));

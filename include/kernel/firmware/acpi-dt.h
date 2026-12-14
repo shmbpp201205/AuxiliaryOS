@@ -309,6 +309,8 @@ typedef struct acpi_dt_context{
 	acpi_dt_psci psci;
 	acpi_dt_pcie pcie;
 	acpi_dt_smmus smmus;
+	/* The camera diagnostic device's SMMU index plus one, or zero if absent. */
+	size_t camera_smmu_index;
 	acpi_dt_cooling cooling;
 	const struct csrt_platform*csrt;
 	size_t tree_hardware_ids;

@@ -17,6 +17,7 @@
 #define GRAPHICS_RESI_MINOR 0
 #define GRAPHICS_STA 0x0f
 #define GRAPHICS_MAX_REGS 8
+#define GRAPHICS_PIANO_MAX_REGS 16
 #define GRAPHICS_DSI_COMPATIBLE "qcom,mdss-dsi-ctrl"
 #define GRAPHICS_ROM_CHUNK 0x1000
 #define GRAPHICS_ROM_CHUNK_SHIFT 12
@@ -51,6 +52,16 @@ static const struct{
 
 static const char*const graphics_iris_compatible[]={"qcom,sm8750-iris",NULL};
 
+static bool graphics_is_piano(const void*fdt){
+	if(acpi_dt_is_compatible(fdt,0,"xiaomi,piano"))return true;
+	static const char expected[]="Qualcomm Technologies, Inc. Piano based on SM8750";
+	int length;
+	const char*model=fdt_getprop(fdt,0,"model",&length);
+	if(!model||length!=sizeof(expected)||memcmp(model,expected,sizeof(expected)))return false;
+	const fdt32_t*board=fdt_getprop(fdt,0,"qcom,board-id",&length);
+	return board&&length>=2*sizeof(*board)&&fdt32_to_cpu(board[0])==0x40008&&!fdt32_to_cpu(board[1]);
+}
+
 static int graphics_find_gpu_pdc(const void*fdt){
 	int root=fdt_path_offset(fdt,"/");
 	for(size_t i=0;i<ARRAY_SIZE(graphics_gpu_pdc);i++)if(acpi_dt_is_compatible(fdt,root,graphics_gpu_pdc[i].soc))return (int)i;
@@ -82,14 +93,14 @@ static int graphics_find_iris(const void*fdt){
 	return -1;
 }
 
-static uint64_t graphics_register_end(const void*fdt,int node,uint64_t end,bool recurse){
+static uint64_t graphics_register_end(const void*fdt,int node,uint64_t end,bool recurse,size_t max_regs){
 	uint64_t base,size;
 	int child;
-	for(size_t i=0;i<GRAPHICS_MAX_REGS;i++){
+	for(size_t i=0;i<max_regs;i++){
 		if(acpi_dt_get_reg(fdt,node,i,&base,&size))break;
 		if(base+size>end)end=base+size;
 	}
-	if(recurse)fdt_for_each_subnode(child,fdt,node)end=graphics_register_end(fdt,child,end,true);
+	if(recurse)fdt_for_each_subnode(child,fdt,node)end=graphics_register_end(fdt,child,end,true,max_regs);
 	return end;
 }
 
@@ -284,7 +295,7 @@ static void graphics_add_dp_config(aml_bytes*device,const void*fdt,int mdss){
 			 * the display driver may touch the controller; without them the first
 			 * DP register read is an unclocked NoC slave error.
 			 */
-			if(!fixed){
+			if(!fixed&&!graphics_is_piano(fdt)){
 				acpi_dt_info("%s is a Type-C alt mode port, no %s",fdt_get_name(fdt,dp,NULL),GRAPHICS_DP_ROM_METHOD);
 				return;
 			}
@@ -317,7 +328,9 @@ static void graphics_publish(aml_bytes*scope,acpi_dt_context*context,int mdss){
 	int gpu,gmu,smmu,iris,pdc;
 	const void*fdt=context->fdt;
 	if(acpi_dt_get_reg(fdt,mdss,0,&mdss_base,NULL))return;
-	mdss_end=graphics_register_end(fdt,mdss,mdss_base,true);
+	mdss_end=graphics_register_end(
+		fdt,mdss,mdss_base,true,graphics_is_piano(fdt)?GRAPHICS_PIANO_MAX_REGS:GRAPHICS_MAX_REGS
+	);
 	aml_bytes_init(&resources);
 	aml_gen_rd_memory32_fixed(&resources,true,(uint32_t)mdss_base,(uint32_t)(mdss_end-mdss_base));
 	entries[count++]=(graphics_resource){"MDP_REGS","DISPLAY"};
@@ -325,8 +338,8 @@ static void graphics_publish(aml_bytes*scope,acpi_dt_context*context,int mdss){
 	gpu=graphics_find_node(fdt,GRAPHICS_GPU_COMPATIBLE);
 	gmu=graphics_find_node(fdt,GRAPHICS_GMU_COMPATIBLE);
 	if(gpu>=0&&gmu>=0&&!acpi_dt_get_reg(fdt,gpu,0,&gpu_base,NULL)){
-		gpu_end=graphics_register_end(fdt,gpu,gpu_base,false);
-		gpu_end=graphics_register_end(fdt,gmu,gpu_end,false);
+		gpu_end=graphics_register_end(fdt,gpu,gpu_base,false,GRAPHICS_MAX_REGS);
+		gpu_end=graphics_register_end(fdt,gmu,gpu_end,false,GRAPHICS_MAX_REGS);
 		/* The GPU's own SMMU sits inside that span and is described on its own. */
 		smmu=acpi_dt_find_compatible(fdt,GRAPHICS_SMMU_COMPATIBLE);
 		if(smmu>=0&&!acpi_dt_get_reg(fdt,smmu,0,&smmu_base,NULL)&&smmu_base>gpu_base&&gpu_end>smmu_base)gpu_end=smmu_base;

@@ -40,11 +40,10 @@ static const uint32_t*bluetooth_enable_cells(const void*fdt,int node){
 
 /* The port Bluetooth sits on: its parent upstream, the hsuart0 alias in a vendor tree. */
 static const char*bluetooth_uart(acpi_dt_context*context,int node){
-	const char*path=acpi_namespace_lookup(&context->namespace,acpi_dt_parent(context->fdt,node));
-	int alias;
-	if(path)return path;
-	alias=acpi_dt_node_by_alias(context->fdt,"hsuart0");
-	return alias>=0?acpi_namespace_lookup(&context->namespace,alias):NULL;
+	int port=acpi_dt_is_compatible(context->fdt,node,"qcom,peach-bt")
+		?acpi_dt_node_by_alias(context->fdt,"hsuart0")
+		:acpi_dt_parent(context->fdt,node);
+	return port>=0?acpi_namespace_lookup(&context->namespace,port):NULL;
 }
 
 static bool bluetooth_add_enable(aml_bytes*resources,acpi_dt_context*context,const uint32_t*cells,const char**controller_path){
@@ -59,7 +58,11 @@ static bool bluetooth_add_enable(aml_bytes*resources,acpi_dt_context*context,con
 	if(controller<0)return false;
 	pin=fdt32_to_cpu(cells[1]);
 	flags=fdt32_to_cpu(cells[2]);
-	if(acpi_dt_is_compatible(fdt,controller,BLUETOOTH_PMIC_GPIO)){
+	if(acpi_dt_is_compatible(fdt,controller,BLUETOOTH_PMIC_GPIO)
+#if defined(ACPI_DT_HOST)||defined(CONFIG_SPMI_QCOM)
+		||spmi_is_pmic_gpio(fdt,controller)
+#endif
+	){
 #if defined(ACPI_DT_HOST)||defined(CONFIG_SPMI_QCOM)
 		pmic=acpi_dt_parent(fdt,controller);
 		if(pmic<0)return false;
